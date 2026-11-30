@@ -36,6 +36,8 @@ Rules:
 Tap a tile to turn it a quarter turn (clockwise by default; the menu switches the direction). Long-press a tile to lock it once you are sure of it: a locked tile is shaded and will not turn. Long-press again to unlock it.
 
 Every puzzle has exactly one solution and can be solved by reasoning alone. Start at the edges and corners: a pipe can never point off the grid.
+
+Other boards (menu, Board): on hexagons a tile has six sides and turns a sixth of a turn. With connected edges (dashed frame), a pipe may leave one side of the board and come back on the opposite side: there is then no edge to start from.
 ]])
 
 local GAME_RULES_FR = [[
@@ -51,9 +53,18 @@ Règles :
 Appuyez sur une tuile pour la tourner d'un quart de tour (dans le sens horaire par défaut ; le menu change le sens). Restez appuyé sur une tuile pour la verrouiller quand vous en êtes sûr : une tuile verrouillée est grisée et ne tourne plus. Restez appuyé à nouveau pour la déverrouiller.
 
 Chaque puzzle a une seule solution et se résout par le raisonnement seul. Commencez par les bords et les coins : un tuyau ne peut jamais sortir de la grille.
+
+Autres plateaux (menu, Plateau) : sur les hexagones, une tuile a six côtés et tourne d'un sixième de tour. Avec les bords reliés (cadre en pointillés), un tuyau peut sortir d'un côté du plateau et revenir par le côté opposé : il n'y a alors plus de bord par où commencer.
 ]]
 
 local NetwalkScreen = ScreenBase:extend{}
+
+-- Menu labels of the board variants (NetwalkBoard.VARIANTS ids).
+local VARIANT_LABELS = {
+    square      = _("Square"),
+    square_wrap = _("Square, connected edges"),
+    hex         = _("Hexagons"),
+}
 
 -- The unit is a tile's orientation, so the hint names it in those words
 -- instead of the default "can be worked out / fill it in".
@@ -74,8 +85,7 @@ end
 
 function NetwalkScreen:init()
     local state = self.plugin:loadState()
-    local n     = self.plugin:getSetting("grid_n", NetwalkBoard.DEFAULT_N)
-    self.board  = NetwalkBoard:new{ n = n }
+    self.board  = self:newBoard()
     if not self.board:load(state) then
         self:_generate(self.plugin:getSetting("difficulty", "easy"))
     end
@@ -86,6 +96,19 @@ end
 -- reasoning; on a slow e-reader the progress bar shows if that takes a while.
 function NetwalkScreen:_generate(diff)
     GenProgress.run(function(on_progress) self.board:generate(diff, on_progress) end)
+end
+
+-- An empty board of the size and variant chosen in the menu; in the Daily
+-- Challenge, the day's board (the same for everyone; see dailyPick).
+function NetwalkScreen:newBoard()
+    local ids = {}
+    for _, v in ipairs(NetwalkBoard.VARIANTS) do ids[#ids + 1] = v.id end
+    local variant = self:dailyPick(ids) or self.plugin:getSetting("variant", "square")
+    if not VARIANT_LABELS[variant] then variant = "square" end
+    return NetwalkBoard:new{
+        n       = self.plugin:getSetting("grid_n", NetwalkBoard.DEFAULT_N),
+        variant = variant,
+    }
 end
 
 function NetwalkScreen:serializeState()
@@ -104,6 +127,8 @@ function NetwalkScreen:buildLayout()
             { text = _("New game"),                callback = function() self:onNewGame() end },
             self:makeDailyButtonConfig(),
             { text = self:getSizeButtonText(),     callback = function() self:openSizeMenu() end },
+            { text = T(_("Board: %1"), VARIANT_LABELS[self.board.variant] or self.board.variant),
+              callback = function() self:openVariantMenu() end },
             { text = self:getDiffButtonText(),     callback = function() self:openDifficultyMenu() end },
             { text = self:getRotationButtonText(), callback = function() self:toggleRotation() end },
             { text = self:getRevealButtonText(),   callback = function() self:toggleSolution() end },
@@ -129,11 +154,11 @@ function NetwalkScreen:buildLayout()
     local frame_pad   = Size.padding.large
     local frame_extra = 2 * (frame_pad + Size.border.window)
     local budget_w, budget_h = self:getBoardBudget(title_bar, controls)
-    self.board_widget = NetwalkBoardWidget:new{
-        board        = self.board,
-        max_size     = math.min(budget_w, budget_h) - frame_extra,
+    self.board_widget = NetwalkBoardWidget.forBoard(self.board, {
+        max_w        = budget_w - frame_extra,
+        max_h        = budget_h - frame_extra,
         onCellAction = function(r, c, is_hold) self:onCellAction(r, c, is_hold) end,
-    }
+    })
     local board_frame = FrameContainer:new{
         padding = frame_pad,
         margin  = 0,
@@ -189,7 +214,8 @@ end
 
 -- Best time per size and difficulty, in seconds.
 function NetwalkScreen:bestKey()
-    return "best_time_" .. self.board.n .. "_" .. self.board.difficulty
+    local v = self.board.variant
+    return "best_time_" .. self.board.n .. "_" .. self.board.difficulty .. (v ~= "square" and "_" .. v or "")
 end
 
 function NetwalkScreen:recordWin()
@@ -207,8 +233,7 @@ end
 
 function NetwalkScreen:onNewGame()
     local diff = self.plugin:getSetting("difficulty", "easy")
-    local n    = self.plugin:getSetting("grid_n", NetwalkBoard.DEFAULT_N)
-    self.board = NetwalkBoard:new{ n = n }
+    self.board = self:newBoard()
     self:_generate(diff)
     self.hint_cell = nil
     self.plugin:saveState(self.board:serialize())
@@ -291,6 +316,23 @@ function NetwalkScreen:openSizeMenu()
     }
 end
 
+function NetwalkScreen:openVariantMenu()
+    local items = {}
+    for _, v in ipairs(NetwalkBoard.VARIANTS) do
+        items[#items + 1] = { id = v.id, text = VARIANT_LABELS[v.id] }
+    end
+    MenuHelper.openPickerMenu{
+        title      = _("Board"),
+        items      = items,
+        current_id = self.board.variant,
+        parent     = self,
+        on_select  = function(id)
+            self.plugin:saveSetting("variant", id)
+            self:onNewGame()
+        end,
+    }
+end
+
 function NetwalkScreen:openDifficultyMenu()
     MenuHelper.openDifficultyMenu{
         current   = self.plugin:getSetting("difficulty", "easy"),
@@ -348,9 +390,11 @@ function NetwalkScreen:updateStatus(msg)
             best and T(_("Best: %1"), formatSecs(best)))
     else
         status = self:joinStatus(
-            T("%1×%1", board.n),
+            board.variant == "square" and T("%1×%1", board.n)
+                or board.variant == "square_wrap" and _("Connected edges")
+                or VARIANT_LABELS[board.variant],
             self:getDiffLabel(),
-            T(_("Powered: %1/%2"), board:countPowered(), board.n * board.n),
+            T(_("Powered: %1/%2"), board:countPowered(), board.rows * board.cols),
             T(_("Moves: %1"), board.moves))
     end
     ScreenBase.updateStatus(self, status)

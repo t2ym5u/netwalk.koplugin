@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+- Board menu: hexagonal tiles (six sides, a tap turns them a sixth of a
+  turn) and connected edges (a pipe may leave one side of the board and
+  come back on the opposite one; dashed frame). Both keep unique puzzles
+  solved by reasoning alone and the three levels (local rules, loops, ways
+  out). Best times are kept per board.
+- Daily Challenge: the board of the day is the same for everyone, one of
+  the menu's boards after the other from day to day (size and difficulty
+  stay yours); on a day that falls on the classic board, the grid is the
+  one it always was.
+- Needs game-common 1.22.0 (grid_topology, hex_grid, hex_widget_base,
+  DailySeed.pick).
+
+### Changed
+- The solver works for 4 or 6 directions on any grid. The classic board
+  is dealt exactly as before (checked on 72 boards), so the Daily
+  Challenge is unchanged.
+
 ## [1.1.7] - 2026-11-24
 
 ### Changed

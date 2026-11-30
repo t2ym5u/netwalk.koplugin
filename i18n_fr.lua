@@ -19,4 +19,12 @@ return {
     ["The tile at R%1C%2 can be worked out. Tap Hint again to turn and lock it."] = { fr = "La tuile L%1C%2 peut être déduite. Touchez à nouveau Astuce pour la tourner et la verrouiller." },
     ["Unlocked R%1C%2."]        = { fr = "L%1C%2 déverrouillée." },
     ["Turned and locked R%1C%2."] = { fr = "L%1C%2 tournée et verrouillée." },
+
+    -- Board variants (shared with other plugins that offer them).
+    ["Board"]     = { fr = "Plateau", es = "Tablero", de = "Brett" },
+    ["Board: %1"] = { fr = "Plateau : %1", es = "Tablero: %1", de = "Brett: %1" },
+    ["Square"]    = { fr = "Carré", es = "Cuadrado", de = "Quadrat" },
+    ["Square, connected edges"] = { fr = "Carré, bords reliés", es = "Cuadrado, bordes unidos", de = "Quadrat, verbundene Ränder" },
+    ["Hexagons"]  = { fr = "Hexagones", es = "Hexágonos", de = "Sechsecke" },
+    ["Connected edges"] = { fr = "Bords reliés", es = "Bordes unidos", de = "Verbundene Ränder" },
 }

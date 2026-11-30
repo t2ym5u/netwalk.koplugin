@@ -18,6 +18,8 @@ the middle; tiles it reaches are drawn solid, the others hollow.
 ## Features
 
 - **Four sizes** — 5×5, 7×7, 9×9, 11×11
+- **Three boards** — square, square with connected edges (pipes may cross
+  the border and come back on the other side), and hexagonal tiles
 - **Unique solutions** — every puzzle has exactly one answer, proven by the
   generator's own solver before it is shown
 - **Three difficulty levels**, rated by the reasoning needed:

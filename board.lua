@@ -6,6 +6,12 @@
 -- rotates them back. Tiles are 4-bit arm masks (N=1, E=2, S=4, W=8, see
 -- solver.lua), so the state is just tiles[r][c] plus a lock flag per cell.
 --
+-- Variants: hexagonal tiles (6-bit masks, E=1, SE=2, SW=4, W=8, NW=16,
+-- NE=32, a tap turns them a sixth of a turn) and connected edges (a pipe
+-- may leave one edge and come back on the opposite one). The neighbours
+-- come from game-common's grid_topology; the classic board keeps the
+-- solver's own square geometry, so its puzzles are dealt as before.
+--
 -- The win check never compares against the stored solution: any rotation of
 -- the tiles that forms one loop-free network with no loose end wins. The
 -- generator proves the solution unique anyway (see generate()), so in
@@ -25,10 +31,8 @@ end
 local UndoStack = require("undo_stack")
 local Timer     = require("timer")
 local Hint      = require("hint")
+local Topology  = require("grid_topology")
 local Solver    = lrequire("solver")
-
-local BIT, OPP, DR, DC = Solver.BIT, Solver.OPP, Solver.DR, Solver.DC
-local hasArm = Solver.hasArm
 
 local SIZES     = { 5, 7, 9, 11 }
 local DEFAULT_N = 7
@@ -47,21 +51,39 @@ local LEVELS = {
 }
 local MAX_TRIES = 80
 
+-- Board variants, in menu order. No hexagons with connected edges: measured
+-- on 2026-11-30, 85-97 % of their random trees cannot be solved by
+-- deduction alone and none needs only the local rules, so generation took
+-- up to a third of a second on the Mac (about 8 s on a Kobo) and Easy did
+-- not exist. (The board code still handles them: a hexagonal board with
+-- connected edges gets one more row than its size when that is odd.)
+local VARIANTS = {
+    { id = "square",      kind = "square", wrap = false },
+    { id = "square_wrap", kind = "square", wrap = true },
+    { id = "hex",         kind = "hex",    wrap = false },
+}
+local VARIANT_BY_ID = { hex_wrap = { id = "hex_wrap", kind = "hex", wrap = true } }
+for _, v in ipairs(VARIANTS) do VARIANT_BY_ID[v.id] = v end
+
 local NetwalkBoard = {}
 NetwalkBoard.__index = NetwalkBoard
 
 function NetwalkBoard:new(opts)
     opts = opts or {}
     local n = opts.n or DEFAULT_N
+    local variant = VARIANT_BY_ID[opts.variant or ""] and opts.variant or "square"
+    local v = VARIANT_BY_ID[variant]
+    local rows = (v.kind == "hex" and v.wrap and n % 2 == 1) and n + 1 or n
     local b = setmetatable({
         n             = n,
-        rows          = n,
+        rows          = rows,
         cols          = n,
+        variant       = variant,
         difficulty    = opts.difficulty or "easy",
         tiles         = {},   -- tiles[r][c]    = current arm mask
         solution      = {},   -- solution[r][c] = solved arm mask
         locked        = {},   -- locked[r][c]   = true when the player pinned it
-        src_r         = math.floor((n + 1) / 2),
+        src_r         = math.floor((rows + 1) / 2),
         src_c         = math.floor((n + 1) / 2),
         moves         = 0,
         hints_used    = 0,
@@ -70,7 +92,25 @@ function NetwalkBoard:new(opts)
         undo_stack    = UndoStack:new(),
         timer         = Timer:new(),
     }, self)
+    b:_buildGeometry()
     return b
+end
+
+-- The solver for the tile shape, and nb[i][d] for the board (nil on the
+-- classic board: the solver's own square grid).
+function NetwalkBoard:_buildGeometry()
+    local v = VARIANT_BY_ID[self.variant]
+    self.grid = v.kind
+    self.wrap = v.wrap
+    self.S = v.kind == "hex" and Solver.hex or Solver
+    self.topo = Topology.new{ kind = v.kind, rows = self.rows, cols = self.cols, wrap = v.wrap }
+    self.nb = Solver.topologyNeighbours(self.topo)
+    self.solver_nb = self.variant ~= "square" and self.nb or nil
+end
+
+-- Number of directions a tile can point to (4 or 6).
+function NetwalkBoard:directions()
+    return self.S.K
 end
 
 -- ---------------------------------------------------------------------------
@@ -80,13 +120,17 @@ end
 -- A random spanning tree grown outward from the source (randomised Prim:
 -- each step adds one random edge from the tree to a cell outside it). This
 -- gives the bushy, many-branched trees Net is known for. Returns flat masks.
-local function randomTree(n, src)
-    local nb = Solver.neighbours(n, n)
-    local total = n * n
+-- `nb` and `S` (optional) give another grid and tile shape.
+local function randomTree(n, src, nb, S, rows)
+    S = S or Solver
+    rows = rows or n
+    nb = nb or Solver.neighbours(rows, n)
+    local BIT, OPP = S.BIT, S.OPP
+    local total = rows * n
     local masks, intree, frontier = {}, { [src] = true }, {}
     for i = 1, total do masks[i] = 0 end
     local function addFrontier(i)
-        for d = 1, 4 do
+        for d = 1, S.K do
             local j = nb[i][d]
             if j and not intree[j] then frontier[#frontier + 1] = { i, d } end
         end
@@ -117,8 +161,8 @@ end
 -- Solver.rate runs the levels one after the other on the same state, so a
 -- tree too easy for Hard costs one level-1 solve instead of a level-2 solve
 -- plus a level-1 one (same verdicts as before, about twice as fast).
-local function fits(masks, n, band, strict)
-    local level = Solver.rate(masks, n, n, band.solve)
+local function fits(self, masks, band, strict)
+    local level = self.S.rate(masks, self.rows, self.cols, band.solve, self.solver_nb)
     if not level then return false end
     if strict and band.beat and level <= band.beat then return false end
     return true
@@ -128,8 +172,11 @@ end
 function NetwalkBoard:generate(difficulty, on_progress)
     self.difficulty = difficulty or self.difficulty
     local n    = self.n
+    local rows, cols = self.rows, self.cols
     local band = LEVELS[self.difficulty] or LEVELS.easy
-    local src  = (self.src_r - 1) * n + self.src_c
+    local src  = (self.src_r - 1) * cols + self.src_c
+    local S, nb = self.S, self.nb
+    local function tree() return randomTree(n, src, self.solver_nb and nb, S, rows) end
 
     -- First pass: insist the puzzle needs the level it is rated at. The hard
     -- band is rare, so after MAX_TRIES accept anything one level easier that
@@ -140,29 +187,29 @@ function NetwalkBoard:generate(difficulty, on_progress)
     end
     for k = 1, MAX_TRIES do
         progress(k)
-        local t = randomTree(n, src)
-        if fits(t, n, band, true) then masks = t; break end
+        local t = tree()
+        if fits(self, t, band, true) then masks = t; break end
     end
     if not masks and band.solve == 2 then
         for k = 1, MAX_TRIES do
             progress(MAX_TRIES + k)
-            local t = randomTree(n, src)
-            if fits(t, n, LEVELS.medium, true) then masks = t; break end
+            local t = tree()
+            if fits(self, t, LEVELS.medium, true) then masks = t; break end
         end
     end
     while not masks do
-        local t = randomTree(n, src)
-        if fits(t, n, band, false) then masks = t end
+        local t = tree()
+        if fits(self, t, band, false) then masks = t end
     end
 
     self.tiles, self.solution, self.locked = {}, {}, {}
-    for r = 1, n do
+    for r = 1, rows do
         self.tiles[r], self.solution[r], self.locked[r] = {}, {}, {}
-        for c = 1, n do
-            local m = masks[(r - 1) * n + c]
+        for c = 1, cols do
+            local m = masks[(r - 1) * cols + c]
             self.solution[r][c] = m
-            -- Scramble: a random quarter-turn count per tile.
-            for _ = 1, math.random(0, 3) do m = Solver.rotateCW(m) end
+            -- Scramble: a random number of turns per tile.
+            for _ = 1, math.random(0, S.K - 1) do m = S.rotateCW(m) end
             self.tiles[r][c] = m
             self.locked[r][c] = false
         end
@@ -171,11 +218,11 @@ function NetwalkBoard:generate(difficulty, on_progress)
     -- tile (any non-cross tile has a rotation that differs).
     if self:isSolved() then
         local done = false
-        for r = 1, n do
-            for c = 1, n do
+        for r = 1, rows do
+            for c = 1, cols do
                 local m = self.tiles[r][c]
-                if not done and Solver.rotateCW(m) ~= m then
-                    self.tiles[r][c] = Solver.rotateCW(m)
+                if not done and S.rotateCW(m) ~= m then
+                    self.tiles[r][c] = S.rotateCW(m)
                     done = true
                 end
             end
@@ -201,7 +248,7 @@ function NetwalkBoard:rotate(r, c, ccw)
     if self.show_solution or self:isSolved() then return false end
     if self.locked[r][c] then return false end
     local m = self.tiles[r][c]
-    local turned = ccw and Solver.rotateCCW(m) or Solver.rotateCW(m)
+    local turned = ccw and self.S.rotateCCW(m) or self.S.rotateCW(m)
     if turned == m then return false end   -- a cross looks the same every way
     self.undo_stack:push({ r = r, c = c, mask = m, locked = false })
     self.tiles[r][c] = turned
@@ -243,9 +290,9 @@ end
 -- ---------------------------------------------------------------------------
 
 function NetwalkBoard:_flat(grid)
-    local out, n = {}, self.n
-    for r = 1, n do
-        for c = 1, n do out[(r - 1) * n + c] = grid[r][c] end
+    local out, cols = {}, self.cols
+    for r = 1, self.rows do
+        for c = 1, cols do out[(r - 1) * cols + c] = grid[r][c] end
     end
     return out
 end
@@ -254,27 +301,28 @@ end
 -- one tree over every tile.
 function NetwalkBoard:isSolved()
     if not self.tiles[1] then return false end
-    return Solver.isSolved(self:_flat(self.tiles), self.n, self.n)
+    return self.S.isSolved(self:_flat(self.tiles), self.rows, self.cols, self.solver_nb)
 end
 
 -- Cells reached from the source through arms that meet: powered[r][c].
 -- `grid` defaults to the current tiles.
 function NetwalkBoard:getPowered(grid)
     grid = grid or self.tiles
-    local n = self.n
+    local cols, S = self.cols, self.S
     local powered = {}
-    for r = 1, n do powered[r] = {} end
+    for r = 1, self.rows do powered[r] = {} end
     local stack = { { self.src_r, self.src_c } }
     powered[self.src_r][self.src_c] = true
     local count = 1
     while #stack > 0 do
         local cell = table.remove(stack)
         local r, c = cell[1], cell[2]
-        for d = 1, 4 do
-            local nr, nc = r + DR[d], c + DC[d]
-            if nr >= 1 and nr <= n and nc >= 1 and nc <= n
-                    and not powered[nr][nc]
-                    and hasArm(grid[r][c], d) and hasArm(grid[nr][nc], OPP[d]) then
+        local nbi = self.nb[(r - 1) * cols + c]
+        for d = 1, S.K do
+            local j = nbi[d]
+            local nr, nc = j and math.floor((j - 1) / cols) + 1, j and (j - 1) % cols + 1
+            if j and not powered[nr][nc]
+                    and S.hasArm(grid[r][c], d) and S.hasArm(grid[nr][nc], S.OPP[d]) then
                 powered[nr][nc] = true
                 count = count + 1
                 stack[#stack + 1] = { nr, nc }
@@ -355,13 +403,14 @@ function NetwalkBoard:serialize()
     local timer = self.timer:serialize()
     if timer.was_running then self.timer:start() end
     local locked = {}
-    for r = 1, self.n do
-        for c = 1, self.n do
-            locked[(r - 1) * self.n + c] = self.locked[r][c] and 1 or 0
+    for r = 1, self.rows do
+        for c = 1, self.cols do
+            locked[(r - 1) * self.cols + c] = self.locked[r][c] and 1 or 0
         end
     end
     return {
         n          = self.n,
+        variant    = self.variant,
         difficulty = self.difficulty,
         tiles      = self:_flat(self.tiles),
         solution   = self:_flat(self.solution),
@@ -378,17 +427,19 @@ function NetwalkBoard:load(data)
             or type(data.solution) ~= "table" or not data.n then
         return false
     end
-    local n = data.n
-    if #data.tiles ~= n * n or #data.solution ~= n * n then return false end
-    self.n, self.rows, self.cols = n, n, n
-    self.src_r = math.floor((n + 1) / 2)
-    self.src_c = self.src_r
+    -- Saves from before the variants have none: the classic board.
+    local shape = NetwalkBoard:new{ n = data.n, variant = data.variant }
+    local rows, cols = shape.rows, shape.cols
+    if #data.tiles ~= rows * cols or #data.solution ~= rows * cols then return false end
+    self.n, self.rows, self.cols, self.variant = shape.n, rows, cols, shape.variant
+    self:_buildGeometry()
+    self.src_r, self.src_c = shape.src_r, shape.src_c
     self.difficulty = data.difficulty or self.difficulty
     self.tiles, self.solution, self.locked = {}, {}, {}
-    for r = 1, n do
+    for r = 1, rows do
         self.tiles[r], self.solution[r], self.locked[r] = {}, {}, {}
-        for c = 1, n do
-            local i = (r - 1) * n + c
+        for c = 1, cols do
+            local i = (r - 1) * cols + c
             self.tiles[r][c]    = data.tiles[i]
             self.solution[r][c] = data.solution[i]
             self.locked[r][c]   = (data.locked and data.locked[i] == 1) or false
@@ -407,6 +458,7 @@ end
 NetwalkBoard.SIZES     = SIZES
 NetwalkBoard.DEFAULT_N = DEFAULT_N
 NetwalkBoard.LEVELS    = LEVELS
+NetwalkBoard.VARIANTS  = VARIANTS
 NetwalkBoard.randomTree = randomTree
 
 return NetwalkBoard
