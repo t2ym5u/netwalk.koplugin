@@ -208,6 +208,18 @@ function NetwalkScreen:onCellAction(r, c, is_hold)
     self:updateStatus()
 end
 
+-- Records (game-common's puzzle_stats.lua): nil until the player solves the
+-- puzzle; the time comes from the board's timer, and a hint or the solution
+-- shown keeps it out of the records. They come on top of the best time per
+-- board shown in the status line, which stays as it was.
+local VARIANT_MSGID = { square_wrap = "Square, connected edges", hex = "Hexagons" }
+
+function NetwalkScreen:solveRecord()
+    local board = self.board
+    if not board:isSolved() then return nil end
+    return { size = VARIANT_MSGID[board.variant] or T("%1×%1", board.n), level = board.difficulty }
+end
+
 function NetwalkScreen:isRoundOver()
     return self.board:isSolved()
 end
