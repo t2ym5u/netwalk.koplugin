@@ -29,6 +29,7 @@ local function lrequire(name)
 end
 
 local UndoStack = require("undo_stack")
+
 local Timer     = require("timer")
 local Hint      = require("hint")
 local Topology  = require("grid_topology")
@@ -65,6 +66,17 @@ local VARIANTS = {
 local VARIANT_BY_ID = { hex_wrap = { id = "hex_wrap", kind = "hex", wrap = true } }
 for _, v in ipairs(VARIANTS) do VARIANT_BY_ID[v.id] = v end
 
+-- The undo stack is saved with the game, so it is bounded like the rest of
+-- the fleet's. Saves from before the bound may hold more moves: keep the
+-- most recent UNDO_MAX.
+local UNDO_MAX = 200
+local function recentUndo(list)
+    if type(list) ~= "table" or #list <= UNDO_MAX then return list end
+    local out = {}
+    for i = #list - UNDO_MAX + 1, #list do out[#out + 1] = list[i] end
+    return out
+end
+
 local NetwalkBoard = {}
 NetwalkBoard.__index = NetwalkBoard
 
@@ -89,7 +101,7 @@ function NetwalkBoard:new(opts)
         hints_used    = 0,
         show_solution = false,
         selected      = nil,
-        undo_stack    = UndoStack:new(),
+        undo_stack    = UndoStack:new({ max_size = UNDO_MAX }),
         timer         = Timer:new(),
     }, self)
     b:_buildGeometry()
@@ -451,7 +463,7 @@ function NetwalkBoard:load(data)
     self.selected      = nil
     self.timer         = Timer:new()
     if data.timer then self.timer:load(data.timer) end
-    self.undo_stack:load(data.undo)
+    self.undo_stack:load(recentUndo(data.undo))
     return true
 end
 
