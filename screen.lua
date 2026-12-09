@@ -20,6 +20,7 @@ local T               = require("ffi/util").template
 local ScreenBase         = require("screen_base")
 local MenuHelper         = require("menu_helper")
 local GenProgress        = require("gen_progress")
+local BoardZoom          = require("board_zoom")
 local NetwalkBoard       = lrequire("board")
 local NetwalkBoardWidget = lrequire("board_widget")
 
@@ -154,10 +155,20 @@ function NetwalkScreen:buildLayout()
     local frame_pad   = Size.padding.large
     local frame_extra = 2 * (frame_pad + Size.border.window)
     local budget_w, budget_h = self:getBoardBudget(title_bar, controls)
-    self.board_widget = NetwalkBoardWidget.forBoard(self.board, {
-        max_w        = budget_w - frame_extra,
-        max_h        = budget_h - frame_extra,
-        onCellAction = function(r, c, is_hold) self:onCellAction(r, c, is_hold) end,
+    local function makeWidget(scale)
+        return NetwalkBoardWidget.forBoard(self.board, {
+            max_w        = math.floor((budget_w - frame_extra) * scale),
+            max_h        = math.floor((budget_h - frame_extra) * scale),
+            onCellAction = function(r, c, is_hold) self:onCellAction(r, c, is_hold) end,
+        })
+    end
+    local bw = makeWidget(1)
+    self.board_widget = bw
+    -- The larger grids in landscape have cells under 7 mm. A hint's cell is
+    -- placed by GridWidgetBase's getCellRect or HexWidgetBase's cellCenter.
+    BoardZoom.attach(self, bw, {
+        cell  = bw.layout and 2 * bw.layout.hw or bw.cell_w,
+        build = makeWidget,
     })
     local board_frame = FrameContainer:new{
         padding = frame_pad,
